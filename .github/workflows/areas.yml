@@ -1,7 +1,7 @@
 name: Areas (offline maps)
 on:
   schedule:
-    - cron: '*/5 * * * *'   # enabled after the owner's Cloud Shell step (Workload Identity for this repo)
+    - cron: '17 * * * *'   # hourly safety net; the app wakes the worker on demand (workflow_dispatch)
   workflow_dispatch:
 permissions:
   contents: write
