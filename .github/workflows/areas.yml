@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: '24'}
       - name: Self-test
-        run: node scripts/check-areas.mjs
+        run: node scripts/check-areas.mjs && node scripts/check-maps.mjs
       - id: auth
         uses: google-github-actions/auth@v2
         with:
@@ -47,6 +47,10 @@ jobs:
         env:
           FIRESTORE_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: node scripts/areas.mjs
+      - name: Process shared picture maps
+        env:
+          FIRESTORE_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: node scripts/maps.mjs
       - name: Publish (single-commit gh-pages)
         run: |
           set -euo pipefail
@@ -65,5 +69,6 @@ jobs:
           FIRESTORE_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: |
           set -euo pipefail
-          if [ -s /tmp/areas-updates.json ] && [ "$(cat /tmp/areas-updates.json)" != "[]" ]; then sleep 75; fi
+          if grep -q '"id"' /tmp/areas-updates.json /tmp/maps-updates.json 2>/dev/null; then sleep 75; fi
           node scripts/areas.mjs --finalize
+          node scripts/maps.mjs --finalize
