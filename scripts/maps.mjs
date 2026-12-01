@@ -9,7 +9,7 @@ const PROJECT = 'tripgroup';
 const BASE = `https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents`;
 const PAGES = 'https://yashynvalerii-dev.github.io/trip-group-maps';
 export const LIMITS = { perGroup: 10, maxBytes: 20 * 1024 * 1024, maxParts: 30 };
-export const EXT = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png' };
+export const EXT = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png', 'application/vnd.google-earth.kmz': 'kmz', 'application/vnd.google-earth.kml+xml': 'kml' };
 const UPDATES = '/tmp/maps-updates.json';
 
 // ---------- pure helpers (tested in check-maps.mjs) ----------
