@@ -3,7 +3,7 @@
 // status "requested"). This script joins the parts, puts the file into ./site/maps/<id>.<ext> (published to gh-pages by
 // the workflow) and — after publishing (`--finalize`) — marks the map "ready" and deletes the temporary parts.
 // Maps of deleted groups and deleted map documents lose their files.
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync, readFileSync, statSync } from 'node:fs';
 
 const PROJECT = 'tripgroup';
 const BASE = `https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents`;
@@ -22,22 +22,25 @@ export function joinParts(parts, expectParts, expectSize) {
   if (buf.length !== expectSize) throw new Error(`size ${buf.length} ≠ ${expectSize}`);
   return buf;
 }
+/** Files of the catalogue (tile sources have no file). Entries visible to everyone count only in the site total. */
+export const isFile = m => (m.kind || 'file') === 'file';
+const inGroupQuota = m => isFile(m) && m.vis !== 'all';
 /** Which requested maps may be published now (limit per group). */
 export function triage(maps) {
   const ok = [], reject = [];
-  const counted = maps.filter(m => m.status === 'ready');
-  for (const m of maps.filter(x => x.status === 'requested').sort((a, b) => (a.t || 0) - (b.t || 0))) {
+  const counted = maps.filter(m => m.status === 'ready' && inGroupQuota(m));
+  for (const m of maps.filter(x => x.status === 'requested' && isFile(x)).sort((a, b) => (a.t || 0) - (b.t || 0))) {
     if (!EXT[m.mime]) reject.push({ map: m, reason: 'type' });
     else if (!(m.size > 0 && m.size <= LIMITS.maxBytes) || !(m.parts > 0 && m.parts <= LIMITS.maxParts)) reject.push({ map: m, reason: 'size' });
-    else if (counted.filter(x => x.gid === m.gid).length >= LIMITS.perGroup) reject.push({ map: m, reason: 'limit-group' });
-    else { ok.push(m); counted.push(m); }
+    else if (inGroupQuota(m) && counted.filter(x => x.gid === m.gid).length >= LIMITS.perGroup) reject.push({ map: m, reason: 'limit-group' });
+    else { ok.push(m); if (inGroupQuota(m)) counted.push(m); }
   }
   return { ok, reject };
 }
 
 // ---------- Firestore REST ----------
 const token = () => process.env.FIRESTORE_TOKEN;
-const dec = v => 'stringValue' in v ? v.stringValue : 'integerValue' in v ? Number(v.integerValue) : 'doubleValue' in v ? v.doubleValue
+const dec = v => 'arrayValue' in v ? (v.arrayValue.values || []).map(dec) : 'stringValue' in v ? v.stringValue : 'integerValue' in v ? Number(v.integerValue) : 'doubleValue' in v ? v.doubleValue
   : 'booleanValue' in v ? v.booleanValue : 'timestampValue' in v ? Date.parse(v.timestampValue)
   : 'bytesValue' in v ? Buffer.from(v.bytesValue, 'base64') : null;
 const enc = v => typeof v === 'string' ? { stringValue: v } : Number.isInteger(v) ? { integerValue: String(v) }
@@ -58,9 +61,16 @@ async function list(path) {
   } while (pageToken);
   return out;
 }
-async function patch(id, fields) {
+async function patchDoc(path, fields) {
   const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${k}`).join('&');
-  await fs('PATCH', `maps/${id}?${mask}`, { fields: Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, enc(v)])) });
+  await fs('PATCH', `${path}?${mask}`, { fields: Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, enc(v)])) });
+}
+const patch = (id, fields) => patchDoc(`maps/${id}`, fields);
+/** Bytes and files on the maps site (areas + maps) — shown to users as the quota. */
+function siteUsage() {
+  let bytes = 0, files = 0;
+  for (const d of ['site/areas', 'site/maps']) if (existsSync(d)) for (const f of readdirSync(d)) { const st = statSync(`${d}/${f}`); if (st.isFile() && !f.startsWith('.')) { bytes += st.size; files++; } }
+  return { bytes, files };
 }
 async function delParts(id) { for (const p of await list(`maps/${id}/parts`)) await fs('DELETE', `maps/${id}/parts/${p.id}`); }
 async function delMap(id) { await delParts(id); await fs('DELETE', `maps/${id}`); }
@@ -75,8 +85,10 @@ async function run() {
   const maps = await list('maps');
   const groups = new Map();
   for (const m of maps) {
-    if (!groups.has(m.gid)) groups.set(m.gid, await groupExists(m.gid));
-    if (!groups.get(m.gid)) { await delMap(m.id); m.status = 'gone'; console.log(`map ${m.id}: group gone → deleted`); }
+    if (m.vis === 'all') continue;   // visible to everyone: kept while the author keeps it
+    const ids = [...new Set([m.gid, ...(Array.isArray(m.gids) ? m.gids : [])])].filter(Boolean);
+    for (const g of ids) if (!groups.has(g)) groups.set(g, await groupExists(g));
+    if (!ids.some(g => groups.get(g))) { await delMap(m.id); m.status = 'gone'; console.log(`map ${m.id}: no group left → deleted`); }
   }
   const live = maps.filter(m => m.status !== 'gone');
   const { ok, reject } = triage(live);
@@ -102,6 +114,8 @@ async function run() {
   }
   if (changed) writeFileSync('site/.changed', '1');
   writeFileSync(UPDATES, JSON.stringify(updates));
+  const use = siteUsage();
+  await patchDoc('config/mapsUsage', { bytes: use.bytes, files: use.files, limitBytes: 1024 * 1024 * 1024, perGroup: LIMITS.perGroup, maxBytes: LIMITS.maxBytes, at: Date.now() });
   console.log(`OK maps=${maps.length} published=${updates.length} rejected=${reject.length} changed=${changed}`);
 }
 
